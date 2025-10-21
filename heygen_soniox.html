@@ -1,0 +1,729 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <title>HeyGen Interactive Avatar with Soniox STT</title>
+    <script src="https://cdn.jsdelivr.net/npm/livekit-client/dist/livekit-client.umd.min.js"></script>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <style>
+      body { background: #f3f4f6; padding: 20px; font-family: sans-serif; }
+      .container { max-width: 800px; margin: auto; background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+      h1 { font-size: 1.5rem; font-weight: bold; margin-bottom: 20px; text-align: center; }
+      .flex { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 20px; }
+      .input { flex: 1; min-width: 200px; padding: 8px; border: 1px solid #d1d5db; border-radius: 4px; }
+      .button { padding: 8px 16px; color: white; border-radius: 4px; cursor: pointer; border: none; }
+      .button-green { background: #22c55e; }
+      .button-green:hover { background: #16a34a; }
+      .button-green:disabled { opacity: 0.5; cursor: not-allowed; }
+      .button-red { background: #ef4444; }
+      .button-red:hover { background: #dc2626; }
+      .button-blue { background: #3b82f6; }
+      .button-blue:hover { background: #2563eb; }
+      .button-purple { background: #9333ea; }
+      .button-purple:hover { background: #7c3aed; }
+      .button-purple.recording { background: #dc2626; animation: pulse 1.5s infinite; }
+      @keyframes pulse {
+        0% { opacity: 1; }
+        50% { opacity: 0.7; }
+        100% { opacity: 1; }
+      }
+      .video { width: 100%; max-height: 400px; border: 1px solid #d1d5db; border-radius: 8px; margin: 20px 0; }
+      .status { padding: 10px; background: #f9fafb; border: 1px solid #d1d5db; border-radius: 4px; height: 100px; overflow-y: auto; font-family: monospace; font-size: 14px; }
+      .stt-container { margin: 20px 0; padding: 15px; background: #f0f9ff; border: 2px solid #3b82f6; border-radius: 8px; }
+      .stt-controls { display: flex; align-items: center; gap: 15px; margin-bottom: 15px; }
+      .stt-status { color: #6b7280; font-size: 14px; }
+      .stt-text { padding: 15px; background: white; border: 1px solid #d1d5db; border-radius: 4px; min-height: 80px; font-size: 16px; line-height: 1.5; }
+      .stt-text.empty { color: #9ca3af; font-style: italic; }
+      .mic-icon { display: inline-block; margin-right: 8px; }
+      .api-key-input { width: 100%; margin-bottom: 10px; padding: 8px; border: 1px solid #d1d5db; border-radius: 4px; font-family: monospace; font-size: 12px; }
+    </style>
+  </head>
+
+  <body>
+    <div class="container">
+      <h1>HeyGen Interactive Avatar with Soniox STT</h1>
+      
+      <div class="flex">
+        <input
+          id="avatarID"
+          type="text"
+          placeholder="Avatar ID (from labs.heygen.com/interactive-avatar)"
+          value="Marianne_ProfessionalLook2_public"
+          class="input"
+        />
+        <input
+          id="voiceID"
+          type="text"
+          placeholder="Voice ID"
+          value="1704ea0565c04c5188d9b67062b31a1a"
+          class="input"
+        />
+        <button id="startBtn" class="button button-green">
+          Start Session
+        </button>
+        <button id="closeBtn" class="button button-red">
+          Close Session
+        </button>
+      </div>
+
+      <div class="flex">
+        <input
+          id="taskInput"
+          type="text"
+          placeholder="Enter text for avatar to speak"
+          class="input"
+        />
+        <button id="talkBtn" class="button button-green">
+          Talk (LLM)
+        </button>
+        <button id="repeatBtn" class="button button-blue">
+          Repeat
+        </button>
+      </div>
+
+      <div class="stt-container">
+        <input
+          id="sonioxApiKey"
+          type="password"
+          placeholder="Enter your Soniox API Key (required for STT)"
+          value="834e73a6c6d59700aee81fb810d56cf8778d847ead6ab3da21903c40ce9a8c80"
+          class="api-key-input"
+        />
+        <div class="stt-controls">
+          <button id="recordButton" class="button button-purple">
+            <span class="mic-icon">🎤</span>Start Recording
+          </button>
+          <span id="recordingStatus" class="stt-status">Click to start speech recognition</span>
+        </div>
+        <div class="stt-text empty" id="transcriptionText">
+          Your speech will appear here after recording...
+        </div>
+      </div>
+
+      <video id="mediaElement" class="video" autoplay playsinline></video>
+      <div id="status" class="status"></div>
+    </div>
+
+    <script>
+      // Configuration
+      const API_CONFIG = {
+        apiKey: "sk_V2_hgu_kpNE8hRneA4_9hdMrH8mrEYuvzqDXOjdQZxgzXUCdgNN",
+        serverUrl: "https://api.heygen.com",
+      };
+
+      const SONIOX_WEBSOCKET_URL = "wss://stt-rt.soniox.com/transcribe-websocket";
+
+      // Soniox configuration
+      function getSonioxConfig(apiKey) {
+        return {
+          api_key: apiKey,
+          model: "stt-rt-preview",
+          language_hints: ["en", "es"],
+          enable_language_identification: true,
+          enable_speaker_diarization: true,
+          context: `
+            Celebrex, Zyrtec, Xanax, Prilosec, Amoxicillin Clavulanate Potassium
+            The customer, Maria Lopez, contacted BrightWay Insurance to update her auto policy
+            after purchasing a new vehicle.
+          `,
+          enable_endpoint_detection: true,
+          audio_format: "pcm_s16le",
+          sample_rate: 16000,
+          num_channels: 1,
+        };
+      }
+
+      // Convert tokens into readable transcript
+      function renderTokens(finalTokens, nonFinalTokens) {
+        let textParts = [];
+        let rawText = [];
+        let currentSpeaker = null;
+        let currentLanguage = null;
+
+        const allTokens = [...finalTokens, ...nonFinalTokens];
+        console.log('Rendering tokens:', { final: finalTokens, nonFinal: nonFinalTokens });
+
+        if (allTokens.length === 0) {
+          return "Processing...";
+        }
+
+        for (const token of allTokens) {
+          let text = token.text || '';
+          const speaker = token.speaker || null;
+          const language = token.language || null;
+          const isTranslation = token.translation_status === "translation";
+
+          if (text) {
+            rawText.push(text);
+            if (speaker && speaker !== currentSpeaker) {
+              if (currentSpeaker !== null) textParts.push("\n\n");
+              currentSpeaker = speaker;
+              currentLanguage = null;
+              textParts.push(`Speaker ${currentSpeaker}:`);
+            }
+
+            if (language && language !== currentLanguage) {
+              currentLanguage = language;
+              const prefix = isTranslation ? "[Translation] " : "";
+              textParts.push(`\n${prefix}[${currentLanguage}] `);
+              text = text.trimStart();
+            }
+
+            textParts.push(text);
+          }
+        }
+
+        // Fallback: raw text if structured format fails
+        if (textParts.length === 0 && rawText.length > 0) {
+          return rawText.join(" ");
+        }
+
+        return textParts.length > 0 ? textParts.join("") : "Processing...";
+      }
+
+      // Audio Recorder Class with Soniox WebSocket
+      class AudioRecorder {
+        constructor(onStatusChange, onTranscriptionComplete) {
+          this.isRecording = false;
+          this.onStatusChange = onStatusChange;
+          this.onTranscriptionComplete = onTranscriptionComplete;
+          this.websocket = null;
+          this.stream = null;
+          this.audioContext = null;
+          this.sourceNode = null;
+          this.processorNode = null;
+          this.finalTokens = [];
+          this.audioLevel = 0; // Track audio input level
+        }
+
+        async startRecording() {
+          try {
+            console.log('Requesting microphone access...');
+            this.stream = await navigator.mediaDevices.getUserMedia({ 
+              audio: {
+                sampleRate: 16000,
+                channelCount: 1,
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true
+              }
+            });
+            console.log('Microphone access granted');
+            console.log('Audio settings:', this.stream.getAudioTracks()[0].getSettings());
+
+            // Set up AudioContext for PCM conversion
+            this.audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+            this.sourceNode = this.audioContext.createMediaStreamSource(this.stream);
+            this.processorNode = this.audioContext.createScriptProcessor(4096, 1, 1);
+
+            this.processorNode.onaudioprocess = (e) => {
+              if (this.isRecording && this.websocket && this.websocket.readyState === WebSocket.OPEN) {
+                const inputData = e.inputBuffer.getChannelData(0);
+                // Calculate audio level to detect silence
+                let sum = 0;
+                for (let i = 0; i < inputData.length; i++) {
+                  sum += inputData[i] * inputData[i];
+                }
+                this.audioLevel = Math.sqrt(sum / inputData.length);
+                if (this.audioLevel < 0.01) {
+                  console.log('Warning: Low audio level detected, possible silent input');
+                }
+
+                const pcmData = new Int16Array(inputData.length);
+                for (let i = 0; i < inputData.length; i++) {
+                  pcmData[i] = Math.max(-32768, Math.min(32767, Math.floor(inputData[i] * 32768)));
+                }
+                this.websocket.send(pcmData.buffer);
+              }
+            };
+
+            this.sourceNode.connect(this.processorNode);
+            this.processorNode.connect(this.audioContext.destination);
+
+            // Connect to Soniox WebSocket
+            await this.connectToSoniox();
+
+            this.isRecording = true;
+            console.log('Started recording');
+            this.onStatusChange('Recording... Speak now');
+          } catch (error) {
+            console.error('Error starting recording:', error);
+            this.onStatusChange('Error: ' + error.message);
+          }
+        }
+
+        async connectToSoniox() {
+          try {
+            const apiKey = document.getElementById('sonioxApiKey').value;
+            if (!apiKey) {
+              throw new Error('Please enter your Soniox API key');
+            }
+            if (!/^[a-f0-9]{64}$/.test(apiKey)) {
+              throw new Error('Invalid Soniox API key format. Please check and try again.');
+            }
+
+            const wsUrl = SONIOX_WEBSOCKET_URL;
+            console.log('Attempting to connect to Soniox WebSocket:', wsUrl);
+            this.websocket = new WebSocket(wsUrl);
+
+            this.websocket.onopen = () => {
+              console.log('Connected to Soniox WebSocket');
+              this.onStatusChange('Connected to Soniox');
+              this.websocket.send(JSON.stringify(getSonioxConfig(apiKey)));
+            };
+
+            this.websocket.onmessage = (event) => {
+              try {
+                const res = JSON.parse(event.data);
+                console.log('Soniox message:', res);
+
+                if (res.error_code) {
+                  console.error(`Soniox error: ${res.error_code} - ${res.error_message}`);
+                  this.onStatusChange(`Error: ${res.error_code} - ${res.error_message}`);
+                  this.websocket.close();
+                  return;
+                }
+
+                let nonFinalTokens = [];
+                if (res.tokens) {
+                  for (const token of res.tokens) {
+                    if (token.text) {
+                      if (token.is_final) {
+                        this.finalTokens.push(token);
+                      } else {
+                        nonFinalTokens.push(token);
+                      }
+                    }
+                  }
+                }
+
+                const transcript = renderTokens(this.finalTokens, nonFinalTokens);
+                console.log('Transcription attempt:', { transcript, finalTokens: this.finalTokens, nonFinalTokens });
+                this.onStatusChange(`Transcription update: ${transcript}`);
+                this.onTranscriptionComplete(transcript);
+                console.log('Processed tokens:', { final: this.finalTokens, nonFinal: nonFinalTokens });
+
+                if (res.finished) {
+                  console.log('Session finished');
+                  this.onStatusChange('Soniox session finished');
+                  this.websocket.close();
+                }
+              } catch (e) {
+                console.error('Error parsing Soniox message:', e);
+                this.onStatusChange('Error: Failed to parse server response');
+              }
+            };
+
+            this.websocket.onerror = (error) => {
+              console.error('Soniox WebSocket error:', error);
+              this.onStatusChange('Error: WebSocket connection failed. Check API key or network.');
+            };
+
+            this.websocket.onclose = (event) => {
+              console.log('Soniox WebSocket closed:', event.code, event.reason);
+              let errorMessage = `Soniox connection closed: Code ${event.code}`;
+              if (event.reason) errorMessage += ` - ${event.reason}`;
+              if (event.code === 1006) {
+                errorMessage += '. Likely caused by invalid API key or network issue. Please verify at https://soniox.com/console.';
+              }
+              this.onStatusChange(errorMessage);
+              this.websocket = null;
+            };
+          } catch (error) {
+            console.error('Error connecting to Soniox:', error);
+            this.onStatusChange('Error connecting to Soniox: ' + error.message);
+          }
+        }
+
+        stopRecording() {
+          if (this.isRecording) {
+            console.log('Stopping recording...');
+            if (this.websocket) {
+              this.websocket.send(JSON.stringify({ type: "finalize" }));
+              this.websocket.send("");
+              this.websocket.close();
+            }
+            if (this.stream) {
+              this.stream.getTracks().forEach(track => track.stop());
+            }
+            if (this.audioContext) {
+              this.sourceNode.disconnect();
+              this.processorNode.disconnect();
+              this.audioContext.close();
+            }
+            this.isRecording = false;
+            this.finalTokens = [];
+            this.onStatusChange('Recording stopped');
+          }
+        }
+      }
+
+      // Global variables
+      let sessionInfo = null;
+      let room = null;
+      let mediaStream = null;
+      let webSocket = null;
+      let sessionToken = null;
+      let sessionStartTime = null;
+      let audioRecorder = null;
+      let isRecording = false;
+
+      // DOM Elements
+      const statusElement = document.getElementById("status");
+      const mediaElement = document.getElementById("mediaElement");
+      const avatarID = document.getElementById("avatarID");
+      const voiceID = document.getElementById("voiceID");
+      const taskInput = document.getElementById("taskInput");
+      const recordButton = document.getElementById("recordButton");
+      const recordingStatus = document.getElementById("recordingStatus");
+      const transcriptionText = document.getElementById("transcriptionText");
+
+      // Helper function to update status
+      function updateStatus(message) {
+        const timestamp = new Date().toLocaleTimeString("en-US", { timeZone: "Asia/Kolkata" });
+        statusElement.innerHTML += `[${timestamp}] ${message}<br>`;
+        statusElement.scrollTop = statusElement.scrollHeight;
+        if (sessionStartTime && Date.now() - sessionStartTime > 110000) {
+          statusElement.innerHTML += `[${timestamp}] ⚠️ Approaching 2-min timeout—close session to save credits!<br>`;
+        }
+      }
+
+      // Initialize Audio Recorder
+      function initializeAudioRecorder() {
+        audioRecorder = new AudioRecorder(
+          (status) => {
+            recordingStatus.textContent = status;
+            updateStatus(`Recording status: ${status}`);
+          },
+          (text) => {
+            transcriptionText.textContent = text;
+            transcriptionText.classList.remove("empty");
+            updateStatus(`Transcription received: ${text}`);
+            if (text !== "Processing...") {
+              sendText(text, "talk");
+            }
+          }
+        );
+      }
+
+      // Toggle Recording
+      async function toggleRecording() {
+        if (!audioRecorder) {
+          initializeAudioRecorder();
+        }
+
+        if (!isRecording) {
+          recordButton.innerHTML = '<span class="mic-icon">🔴</span>Stop Recording';
+          recordButton.classList.add('recording');
+          await audioRecorder.startRecording();
+          isRecording = true;
+        } else {
+          recordButton.innerHTML = '<span class="mic-icon">🎤</span>Start Recording';
+          recordButton.classList.remove('recording');
+          audioRecorder.stopRecording();
+          isRecording = false;
+          transcriptionText.textContent = "Your speech will appear here after recording...";
+          transcriptionText.classList.add("empty");
+        }
+      }
+
+      // Get session token
+      async function getSessionToken() {
+        try {
+          const response = await fetch(
+            `${API_CONFIG.serverUrl}/v1/streaming.create_token`,
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Api-Key": API_CONFIG.apiKey,
+              },
+            }
+          );
+          const responseBody = await response.text();
+          if (!response.ok) throw new Error(`HTTP ${response.status}: ${responseBody}`);
+          const data = JSON.parse(responseBody);
+          sessionToken = data.data.token;
+          updateStatus("Session token obtained");
+        } catch (error) {
+          updateStatus(`Error getting session token: ${error.message}`);
+        }
+      }
+
+      // Connect WebSocket
+      async function connectWebSocket(sessionId) {
+        const params = new URLSearchParams({
+          session_id: sessionId,
+          session_token: sessionToken,
+          silence_response: false,
+          opening_text: "Hello, welcome to our interactive avatar demo with Soniox real-time speech-to-text!",
+          stt_language: "en",
+        });
+
+        const wsUrl = `wss://${new URL(API_CONFIG.serverUrl).hostname}/v1/ws/streaming.chat?${params}`;
+        webSocket = new WebSocket(wsUrl);
+
+        webSocket.addEventListener("open", () => {
+          updateStatus("WebSocket open and ready");
+          setTimeout(() => sendText("Hi! I'm Marianne. You can now record your speech and see it converted to text using Soniox's real-time transcription!", "repeat"), 2000);
+        });
+
+        webSocket.addEventListener("message", (event) => {
+          const eventData = JSON.parse(event.data);
+          console.log("WebSocket event:", eventData);
+          updateStatus(`WebSocket message: ${eventData.type || 'unknown'}`);
+          if (eventData.type === "avatar_state") {
+            updateStatus("Lip-sync data received");
+          }
+        });
+
+        webSocket.addEventListener("error", (event) => {
+          updateStatus("WebSocket error occurred");
+          console.error("WebSocket error details:", event);
+        });
+
+        webSocket.addEventListener("close", () => {
+          updateStatus("WebSocket closed");
+        });
+      }
+
+      // Create new session
+      async function createNewSession() {
+        if (!sessionToken) {
+          await getSessionToken();
+        }
+
+        try {
+          const response = await fetch(
+            `${API_CONFIG.serverUrl}/v1/streaming.new`,
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${sessionToken}`,
+              },
+              body: JSON.stringify({
+                quality: "high",
+                avatar_name: avatarID.value,
+                voice: {
+                  voice_id: voiceID.value,
+                  rate: 1.0,
+                },
+                version: "v2",
+                video_encoding: "H264",
+              }),
+            }
+          );
+
+          const responseBody = await response.text();
+          if (!response.ok) throw new Error(`HTTP ${response.status}: ${responseBody}`);
+          const data = JSON.parse(responseBody);
+          sessionInfo = data.data;
+          updateStatus(`Session created with avatar: ${avatarID.value}`);
+
+          room = new LivekitClient.Room({
+            adaptiveStream: false,
+            dynacast: true,
+            videoCaptureDefaults: {
+              resolution: LivekitClient.VideoPresets.h720.resolution,
+            },
+          });
+
+          room.on(LivekitClient.RoomEvent.DataReceived, (message) => {
+            const data = new TextDecoder().decode(message);
+            console.log("Room message:", JSON.parse(data));
+            updateStatus("Room data received");
+          });
+
+          mediaStream = new MediaStream();
+          room.on(LivekitClient.RoomEvent.TrackSubscribed, (track) => {
+            if (track.kind === "video" || track.kind === "audio") {
+              mediaStream.addTrack(track.mediaStreamTrack);
+              console.log(`Subscribed to ${track.kind} track`);
+              updateStatus(`${track.kind.charAt(0).toUpperCase() + track.kind.slice(1)} track subscribed`);
+              if (
+                mediaStream.getVideoTracks().length > 0 &&
+                mediaStream.getAudioTracks().length > 0
+              ) {
+                mediaElement.srcObject = mediaStream;
+                mediaElement.play().catch(e => updateStatus(`Video play error: ${e.message}`));
+                updateStatus("Media stream ready – playback started");
+              }
+            }
+          });
+
+          room.on(LivekitClient.RoomEvent.TrackUnsubscribed, (track) => {
+            const mediaTrack = track.mediaStreamTrack;
+            if (mediaTrack) {
+              mediaStream.removeTrack(mediaTrack);
+            }
+            updateStatus("Track unsubscribed");
+          });
+
+          room.on(LivekitClient.RoomEvent.Disconnected, (reason) => {
+            updateStatus(`Room disconnected: ${reason}`);
+          });
+
+          await room.prepareConnection(sessionInfo.url, sessionInfo.access_token);
+          updateStatus("Connection prepared");
+          await connectWebSocket(sessionInfo.session_id);
+          updateStatus("Session created successfully");
+        } catch (error) {
+          updateStatus(`Error creating session: ${error.message}`);
+          console.error("Full error details:", error);
+        }
+      }
+
+      // Start streaming session
+      async function startStreamingSession() {
+        if (!sessionInfo) {
+          updateStatus("Cannot start streaming: No active session");
+          return;
+        }
+        try {
+          const startResponse = await fetch(
+            `${API_CONFIG.serverUrl}/v1/streaming.start`,
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${sessionToken}`,
+              },
+              body: JSON.stringify({
+                session_id: sessionInfo.session_id,
+              }),
+            }
+          );
+
+          const responseBody = await startResponse.text();
+          if (!startResponse.ok) throw new Error(`HTTP ${startResponse.status}: ${responseBody}`);
+          await room.connect(sessionInfo.url, sessionInfo.access_token);
+          updateStatus("Connected to room");
+          document.querySelector("#startBtn").disabled = true;
+          sessionStartTime = Date.now();
+          updateStatus("Streaming started successfully");
+        } catch (error) {
+          updateStatus(`Error starting stream: ${error.message}`);
+        }
+      }
+
+      // Send text to avatar
+      async function sendText(text, taskType = "talk") {
+        if (!sessionInfo) {
+          updateStatus("No active session");
+          return;
+        }
+
+        try {
+          const response = await fetch(
+            `${API_CONFIG.serverUrl}/v1/streaming.task`,
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${sessionToken}`,
+              },
+              body: JSON.stringify({
+                session_id: sessionInfo.session_id,
+                text: text,
+                task_type: taskType,
+              }),
+            }
+          );
+
+          const responseBody = await response.text();
+          if (!response.ok) throw new Error(`HTTP ${response.status}: ${responseBody}`);
+          updateStatus(`Sent text (${taskType}): ${text}`);
+        } catch (error) {
+          updateStatus(`Error sending text: ${error.message}`);
+        }
+      }
+
+      // Close session
+      async function closeSession() {
+        if (!sessionInfo) {
+          updateStatus("No active session");
+          return;
+        }
+
+        if (isRecording) {
+          toggleRecording();
+        }
+
+        try {
+          const response = await fetch(
+            `${API_CONFIG.serverUrl}/v1/streaming.stop`,
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${sessionToken}`,
+              },
+              body: JSON.stringify({
+                session_id: sessionInfo.session_id,
+              }),
+            }
+          );
+
+          const responseBody = await response.text();
+          if (!response.ok) throw new Error(`HTTP ${response.status}: ${responseBody}`);
+          if (webSocket) webSocket.close();
+          if (room) room.disconnect();
+          mediaElement.srcObject = null;
+          sessionInfo = null;
+          room = null;
+          mediaStream = null;
+          sessionToken = null;
+          sessionStartTime = null;
+          document.querySelector("#startBtn").disabled = false;
+          updateStatus("Session closed");
+          transcriptionText.textContent = "Your speech will appear here after recording...";
+          transcriptionText.classList.add("empty");
+          recordingStatus.textContent = "Click to start speech recognition";
+        } catch (error) {
+          updateStatus(`Error closing session: ${error.message}`);
+        }
+      }
+
+      // Event Listeners
+      document.querySelector("#startBtn").addEventListener("click", async () => {
+        if (location.protocol !== "https:" && location.hostname !== "localhost") {
+          updateStatus("Error: This demo requires HTTPS or localhost for WebSocket connections.");
+          return;
+        }
+        await createNewSession();
+        await startStreamingSession();
+      });
+
+      document.querySelector("#closeBtn").addEventListener("click", closeSession);
+
+      document.querySelector("#talkBtn").addEventListener("click", () => {
+        const text = taskInput.value.trim();
+        if (text) {
+          sendText(text, "talk");
+          taskInput.value = "";
+        } else {
+          updateStatus("Please enter text to send");
+        }
+      });
+
+      document.querySelector("#repeatBtn").addEventListener("click", () => {
+        const text = taskInput.value.trim();
+        if (text) {
+          sendText(text, "repeat");
+          taskInput.value = "";
+        } else {
+          updateStatus("Please enter text to send");
+        }
+      });
+
+      recordButton.addEventListener("click", toggleRecording);
+
+      mediaElement.addEventListener("canplay", () => updateStatus("Video can play – animation should start"));
+      mediaElement.addEventListener("stalled", () => updateStatus("Video stalled – stream paused"));
+      mediaElement.addEventListener("waiting", () => updateStatus("Video waiting – buffering data"));
+      mediaElement.addEventListener("playing", () => updateStatus("Video playing – lip-sync active"));
+      mediaElement.addEventListener("error", (e) => updateStatus(`Video error: ${e.message}`));
+    </script>
+  </body>
+</html>
